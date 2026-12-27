@@ -1,0 +1,19 @@
+local door = script.Parent
+local open = false
+
+door.Touched:Connect(function(hit)
+    local character = hit.Parent
+    local humanoid = character:FindFirstChild("Humanoid")
+
+    if humanoid and not open then
+        open = true
+        door.Transparency = 0.5
+        door.CanCollide = false
+
+        task.wait(3)
+
+        door.Transparency = 0
+        door.CanCollide = true
+        open = false
+    end
+end)
