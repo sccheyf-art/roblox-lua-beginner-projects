@@ -1,0 +1,109 @@
+
+-- ADVANCED JAIL NOTIFICATION CLIENT
+-- Version 1.0.0
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local remote = ReplicatedStorage:WaitForChild("JailNotification")
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "JailNotificationUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = player:WaitForChild("PlayerGui")
+
+local container = Instance.new("Frame")
+container.Name = "NotificationContainer"
+container.Size = UDim2.new(0, 340, 0, 100)
+container.Position = UDim2.new(1, -360, 0, 30)
+container.BackgroundTransparency = 1
+container.Parent = screenGui
+
+local activeNotifications = {}
+
+local COLORS = {
+    Success = Color3.fromRGB(45, 160, 95),
+    Warning = Color3.fromRGB(210, 150, 45),
+    Error = Color3.fromRGB(190, 55, 55),
+    Info = Color3.fromRGB(55, 115, 180),
+}
+
+local function CreateNotification(message, notificationType)
+    local color = COLORS[notificationType] or COLORS.Info
+
+    local notification = Instance.new("Frame")
+    notification.Size = UDim2.new(1, 0, 0, 65)
+    notification.BackgroundColor3 = Color3.fromRGB(27, 29, 35)
+    notification.BackgroundTransparency = 0.05
+    notification.BorderSizePixel = 0
+    notification.Parent = container
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = notification
+
+    local accent = Instance.new("Frame")
+    accent.Size = UDim2.new(0, 4, 1, 0)
+    accent.BackgroundColor3 = color
+    accent.BorderSizePixel = 0
+    accent.Parent = notification
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -25, 1, -10)
+    label.Position = UDim2.new(0, 17, 0, 5)
+    label.BackgroundTransparency = 1
+    label.Text = tostring(message)
+    label.TextColor3 = Color3.fromRGB(240, 240, 240)
+    label.TextSize = 14
+    label.Font = Enum.Font.GothamMedium
+    label.TextWrapped = true
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = notification
+
+    table.insert(activeNotifications, notification)
+
+    for index, item in ipairs(activeNotifications) do
+        item:TweenPosition(
+            UDim2.new(0, 0, 0, (index - 1) * 75),
+            Enum.EasingDirection.Out,
+            Enum.EasingStyle.Quart,
+            0.25,
+            true
+        )
+    end
+
+    task.delay(5, function()
+        local index = table.find(activeNotifications, notification)
+
+        if index then
+            table.remove(activeNotifications, index)
+        end
+
+        local tween = TweenService:Create(
+            notification,
+            TweenInfo.new(0.3),
+            {BackgroundTransparency = 1}
+        )
+
+        tween:Play()
+
+        task.wait(0.35)
+        notification:Destroy()
+
+        for i, item in ipairs(activeNotifications) do
+            item:TweenPosition(
+                UDim2.new(0, 0, 0, (i - 1) * 75),
+                Enum.EasingDirection.Out,
+                Enum.EasingStyle.Quart,
+                0.25,
+                true
+            )
+        end
+    end)
+end
+
+remote.OnClientEvent:Connect(CreateNotification)
+
+print("[JAIL UI] Notification interface loaded.")
