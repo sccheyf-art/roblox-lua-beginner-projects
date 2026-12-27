@@ -1,0 +1,9 @@
+local Teams = game:GetService("Teams")
+
+game.Players.PlayerAdded:Connect(function(player)
+    local team = Teams:FindFirstChild("Civilian")
+
+    if team then
+        player.Team = team
+    end
+end)
