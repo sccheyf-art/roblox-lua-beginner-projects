@@ -1,0 +1,441 @@
+
+--[[
+    ADVANCED JAIL MANAGEMENT SYSTEM
+    Version: 1.0.0
+    Language: Roblox Luau
+
+    Features:
+    - Persistent inmate sentences
+    - Automatic sentence expiration
+    - Administrative permission checks
+    - Sentence assignment and release
+    - Server-side validation
+    - Audit logging
+    - Player attributes
+    - Remote notifications
+]]
+
+-- SERVICES
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- CONFIGURATION
+local CONFIG = {
+    DataStoreName = "AdvancedJailManagement_V1",
+
+    MaximumSentenceMinutes = 10080,
+    MinimumSentenceMinutes = 1,
+
+    AdminUserIds = {
+        123456789, -- Replace with your Roblox UserId
+    },
+
+    CommandPrefix = "/",
+    AutoSaveInterval = 120,
+
+    DebugMode = true,
+}
+
+-- DATA
+local SentenceStore = DataStoreService:GetDataStore(CONFIG.DataStoreName)
+local ActiveSentences = {}
+local LoadingPlayers = {}
+
+-- REMOTE EVENT
+local NotificationEvent = ReplicatedStorage:FindFirstChild("JailNotification")
+
+if not NotificationEvent then
+    NotificationEvent = Instance.new("RemoteEvent")
+    NotificationEvent.Name = "JailNotification"
+    NotificationEvent.Parent = ReplicatedStorage
+end
+
+-- LOGGER
+local function Log(message, level)
+    if CONFIG.DebugMode then
+        print(string.format(
+            "[JAIL SYSTEM] [%s] %s",
+            level or "INFO",
+            message
+        ))
+    end
+end
+
+-- PERMISSIONS
+local function IsAdministrator(player)
+    for _, userId in ipairs(CONFIG.AdminUserIds) do
+        if player.UserId == userId then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- NOTIFICATIONS
+local function Notify(player, message, notificationType)
+    if player and player:IsDescendantOf(Players) then
+        NotificationEvent:FireClient(
+            player,
+            message,
+            notificationType or "Info"
+        )
+    end
+end
+
+-- DATASTORE KEY
+local function GetPlayerKey(userId)
+    return "Player_" .. tostring(userId)
+end
+
+-- SAVE SENTENCE
+local function SaveSentence(userId, sentence)
+    local success, result = pcall(function()
+        return SentenceStore:UpdateAsync(
+            GetPlayerKey(userId),
+            function()
+                return sentence
+            end
+        )
+    end)
+
+    if not success then
+        Log("Failed to save sentence: " .. tostring(result), "ERROR")
+        return false
+    end
+
+    return true
+end
+
+-- CLEAR SENTENCE
+local function ClearSentence(userId)
+    local success, result = pcall(function()
+        return SentenceStore:RemoveAsync(
+            GetPlayerKey(userId)
+        )
+    end)
+
+    if not success then
+        Log("Failed to clear sentence: " .. tostring(result), "ERROR")
+        return false
+    end
+
+    return true
+end
+
+-- AUDIT LOGGING
+local function Audit(action, administrator, target, details)
+    Log(string.format(
+        "ACTION: %s | ADMIN: %s | TARGET: %s | DETAILS: %s",
+        action,
+        administrator,
+        target,
+        details or "None"
+    ), "AUDIT")
+end
+
+-- RELEASE PLAYER
+local function ReleasePlayer(userId, reason)
+    local player = Players:GetPlayerByUserId(userId)
+
+    if not ClearSentence(userId) then
+        return false
+    end
+
+    ActiveSentences[userId] = nil
+
+    if player then
+        player:SetAttribute("IsInmate", false)
+        player:SetAttribute("SentenceEndsAt", 0)
+        player:SetAttribute("SentenceReason", "")
+
+        Notify(
+            player,
+            "Your sentence has ended. You have been released.",
+            "Success"
+        )
+    end
+
+    Log("Player " .. userId .. " released. Reason: " .. reason)
+
+    return true
+end
+
+-- SENTENCE EXPIRATION
+local function StartSentenceTimer(userId, endTime)
+    task.spawn(function()
+        local remaining = endTime - os.time()
+
+        if remaining > 0 then
+            task.wait(remaining)
+        end
+
+        local current = ActiveSentences[userId]
+
+        if current and current.endsAt == endTime then
+            ReleasePlayer(userId, "Sentence completed")
+        end
+    end)
+end
+
+-- ASSIGN SENTENCE
+local function AssignSentence(
+    administrator,
+    target,
+    minutes,
+    reason
+)
+    if not IsAdministrator(administrator) then
+        return false, "Insufficient permissions."
+    end
+
+    if not target or not target:IsDescendantOf(Players) then
+        return false, "Player not found."
+    end
+
+    if typeof(minutes) ~= "number"
+        or minutes < CONFIG.MinimumSentenceMinutes
+        or minutes > CONFIG.MaximumSentenceMinutes
+        or minutes % 1 ~= 0 then
+
+        return false, "Invalid sentence duration."
+    end
+
+    reason = tostring(reason or "No reason provided")
+    reason = string.sub(reason, 1, 200)
+
+    local endTime = os.time() + (minutes * 60)
+
+    local sentence = {
+        endsAt = endTime,
+        assignedAt = os.time(),
+        assignedBy = administrator.Name,
+        reason = reason,
+    }
+
+    if not SaveSentence(target.UserId, sentence) then
+        return false, "Could not save sentence."
+    end
+
+    ActiveSentences[target.UserId] = sentence
+
+    target:SetAttribute("IsInmate", true)
+    target:SetAttribute("SentenceEndsAt", endTime)
+    target:SetAttribute("SentenceReason", reason)
+
+    Notify(
+        target,
+        "You have received a " .. minutes ..
+        " minute sentence. Reason: " .. reason,
+        "Warning"
+    )
+
+    Notify(
+        administrator,
+        "Sentence successfully assigned to " .. target.Name,
+        "Success"
+    )
+
+    Audit(
+        "SENTENCE_ASSIGNED",
+        administrator.Name,
+        target.Name,
+        minutes .. " minutes | " .. reason
+    )
+
+    StartSentenceTimer(target.UserId, endTime)
+
+    return true
+end
+
+-- RESTORE PLAYER DATA
+local function LoadPlayer(player)
+    LoadingPlayers[player.UserId] = true
+
+    local success, data = pcall(function()
+        return SentenceStore:GetAsync(
+            GetPlayerKey(player.UserId)
+        )
+    end)
+
+    if not success then
+        Log("Unable to load " .. player.Name, "ERROR")
+        Notify(player, "Your inmate data could not be loaded. Please rejoin later.", "Warning")
+        LoadingPlayers[player.UserId] = nil
+        return
+    end
+
+    if data and data.endsAt then
+        if data.endsAt > os.time() then
+            ActiveSentences[player.UserId] = data
+
+            player:SetAttribute("IsInmate", true)
+            player:SetAttribute("SentenceEndsAt", data.endsAt)
+            player:SetAttribute("SentenceReason", data.reason or "Unknown")
+
+            Notify(
+                player,
+                "Your remaining sentence has been restored.",
+                "Info"
+            )
+
+            StartSentenceTimer(player.UserId, data.endsAt)
+        else
+            ClearSentence(player.UserId)
+        end
+    end
+
+    LoadingPlayers[player.UserId] = nil
+
+    Log("Loaded player: " .. player.Name)
+end
+
+-- FIND EXACT USERNAME
+local function FindPlayer(username)
+    for _, player in ipairs(Players:GetPlayers()) do
+        if string.lower(player.Name) == string.lower(username) then
+            return player
+        end
+    end
+
+    return nil
+end
+
+-- COMMAND PROCESSING
+local function ProcessCommand(administrator, message)
+    if not message:sub(1, 1) == CONFIG.CommandPrefix then
+        return
+    end
+
+    if not IsAdministrator(administrator) then
+        return
+    end
+
+    local arguments = {}
+
+    for argument in message:gmatch("%S+") do
+        table.insert(arguments, argument)
+    end
+
+    local command = string.lower(arguments[1] or "")
+
+    if command == "/sentence" then
+        local username = arguments[2]
+        local minutes = tonumber(arguments[3])
+        local reason = table.concat(arguments, " ", 4)
+
+        if not username or not minutes then
+            Notify(administrator, "Usage: /sentence username minutes reason", "Warning")
+            return
+        end
+
+        local target = FindPlayer(username)
+
+        if not target then
+            Notify(administrator, "Player not found. Use their exact username.", "Warning")
+            return
+        end
+
+        if reason == "" then
+            reason = "Administrative sentence"
+        end
+
+        local success, result = AssignSentence(
+            administrator,
+            target,
+            minutes,
+            reason
+        )
+
+        if not success then
+            Notify(administrator, result, "Error")
+        end
+
+    elseif command == "/release" then
+        local username = arguments[2]
+
+        if not username then
+            Notify(administrator, "Usage: /release username", "Warning")
+            return
+        end
+
+        local target = FindPlayer(username)
+
+        if not target then
+            Notify(administrator, "Player not found.", "Warning")
+            return
+        end
+
+        if not ActiveSentences[target.UserId] then
+            Notify(administrator, "This player has no active sentence.", "Warning")
+            return
+        end
+
+        if ReleasePlayer(target.UserId, "Administrative release") then
+            Audit(
+                "ADMIN_RELEASE",
+                administrator.Name,
+                target.Name,
+                "Manual release"
+            )
+
+            Notify(administrator, "Player successfully released.", "Success")
+        else
+            Notify(administrator, "Release failed. Try again.", "Error")
+        end
+
+    elseif command == "/inmates" then
+        local count = 0
+
+        for _ in pairs(ActiveSentences) do
+            count += 1
+        end
+
+        Notify(
+            administrator,
+            "Currently tracked inmates: " .. count,
+            "Info"
+        )
+    end
+end
+
+-- PLAYER CONNECTIONS
+Players.PlayerAdded:Connect(function(player)
+    player:SetAttribute("IsInmate", false)
+    player:SetAttribute("SentenceEndsAt", 0)
+    player:SetAttribute("SentenceReason", "")
+
+    LoadPlayer(player)
+
+    player.Chatted:Connect(function(message)
+        ProcessCommand(player, message)
+    end)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+    ActiveSentences[player.UserId] = ActiveSentences[player.UserId]
+    LoadingPlayers[player.UserId] = nil
+
+    Log("Player disconnected: " .. player.Name)
+end)
+
+-- PERIODIC SYSTEM CHECK
+task.spawn(function()
+    while true do
+        task.wait(CONFIG.AutoSaveInterval)
+
+        for userId, sentence in pairs(ActiveSentences) do
+            if sentence.endsAt <= os.time() then
+                ReleasePlayer(userId, "Automatic expiration")
+            end
+        end
+    end
+end)
+
+-- INITIALIZE EXISTING PLAYERS
+for _, player in ipairs(Players:GetPlayers()) do
+    task.spawn(LoadPlayer, player)
+end
+
+Log("Jail Management System initialized successfully.")
